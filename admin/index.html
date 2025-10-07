@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="robots" content="noindex,nofollow" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Admin – Update Plans</title>
+  <style>
+    :root { --bg:#f7eef9; --card:#fff; --border:#d9c8f0; --ink:#222; --muted:#666; --brand:#6c4dd6; }
+    html,body{margin:0;padding:0;background:var(--bg);font-family:system-ui,Segoe UI,Arial,sans-serif;color:var(--ink);}
+    .wrap{max-width:880px;margin:20px auto;padding:16px;}
+    .card{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:16px;box-shadow:0 6px 24px rgba(0,0,0,.05)}
+    h1{margin:0 0 12px;font-size:22px}
+    h2{margin:24px 0 8px;font-size:16px;color:var(--muted);font-weight:600}
+    .row{display:flex;gap:12px;flex-wrap:wrap}
+    .col{flex:1 1 240px;min-width:240px}
+    label{display:block;font-size:12px;color:var(--muted);margin:8px 0 6px}
+    input,select{width:100%;padding:10px 12px;border:1px solid var(--border);border-radius:10px;font-size:14px;background:#fff}
+    input[type=file]{padding:8px}
+    .btn{padding:10px 14px;border:1px solid var(--border);background:var(--brand);color:#fff;border-radius:12px;cursor:pointer;font-weight:600}
+    .btn:disabled{opacity:.4;cursor:not-allowed}
+    .ghost{background:#fff;color:var(--ink)}
+    .toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+    .hint{font-size:12px;color:var(--muted)}
+    .log{white-space:pre-wrap;background:#fff;border:1px dashed var(--border);border-radius:10px;padding:12px;margin-top:12px;font-family:ui-monospace,Consolas,monospace;font-size:12px;max-height:220px;overflow:auto}
+    .ok{color:#0b8a3a} .err{color:#b00020}
+    .pill{border:1px solid var(--border);border-radius:999px;padding:6px 10px;font-size:12px;background:#fff}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>Admin – Update Plans</h1>
+      <div class="hint">This page commits PDFs to your GitHub repo so Netlify redeploys automatically.</div>
+
+      <h2>Repository access (saved locally)</h2>
+      <div class="row">
+        <div class="col">
+          <label>GitHub Owner (user/org)</label>
+          <input id="owner" placeholder="e.g. anasmaali1996" />
+        </div>
+        <div class="col">
+          <label>Repo</label>
+          <input id="repo" placeholder="e.g. mep-plans" />
+        </div>
+        <div class="col">
+          <label>Branch</label>
+          <input id="branch" value="main" />
+        </div>
+        <div class="col">
+          <label>Personal Access Token (repo)</label>
+          <input id="token" type="password" placeholder="ghp_********" />
+        </div>
+      </div>
+      <div class="toolbar" style="margin-top:10px">
+        <button class="btn ghost" id="save">Save locally</button>
+        <span id="saved" class="pill" style="display:none">Saved ✓</span>
+      </div>
+
+      <h2>Choose target & upload</h2>
+      <div class="row">
+        <div class="col">
+          <label>Floor</label>
+          <select id="floor">
+            <option value="B1">B1</option>
+            <!-- add more floors here later -->
+          </select>
+        </div>
+        <div class="col">
+          <label>System</label>
+          <select id="system">
+            <option value="LPS">LPS</option>
+            <option value="Earthing">Earthing</option>
+            <option value="Lighting">Lighting</option>
+            <option value="FireAlarm">Fire Alarm</option>
+          </select>
+        </div>
+        <div class="col">
+          <label>PDF file</label>
+          <input id="file" type="file" accept="application/pdf" />
+        </div>
+      </div>
+
+      <div class="toolbar" style="margin-top:12px">
+        <button class="btn" id="upload">Upload & Replace</button>
+        <span class="hint" id="targetPath"></span>
+      </div>
+
+      <div id="msg" class="hint" style="margin-top:10px"></div>
+      <div class="log" id="log" style="display:none"></div>
+    </div>
+  </div>
+
+<script>
+  // ===== Config (names must match your viewer code) =====
+  const CANONICAL_NAMES = {
+    LPS: 'lps.pdf',
+    Earthing: 'earthing.pdf',
+    Lighting: 'lighting.pdf',
+    FireAlarm: 'fire_alarm.pdf',
+  };
+
+  // ===== Helpers =====
+  const $ = id => document.getElementById(id);
+  const ownerEl = $('owner'), repoEl = $('repo'), branchEl = $('branch'), tokenEl = $('token');
+  const floorEl = $('floor'), systemEl = $('system'), fileEl = $('file');
+  const msgEl = $('msg'), logEl = $('log'), targetPathEl = $('targetPath');
+
+  function b64FromArrayBuffer(ab) {
+    // Uint8Array -> base64
+    let str = '';
+    const bytes = new Uint8Array(ab);
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      str += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(str);
+  }
+
+  function loadLocal() {
+    try {
+      const data = JSON.parse(localStorage.getItem('admin_cfg')||'{}');
+      if (data.owner) ownerEl.value = data.owner;
+      if (data.repo) repoEl.value = data.repo;
+      if (data.branch) branchEl.value = data.branch;
+      if (data.token) tokenEl.value = data.token;
+    } catch {}
+  }
+  function saveLocal() {
+    localStorage.setItem('admin_cfg', JSON.stringify({
+      owner: ownerEl.value.trim(),
+      repo: repoEl.value.trim(),
+      branch: branchEl.value.trim() || 'main',
+      token: tokenEl.value.trim(),
+    }));
+    $('saved').style.display='inline-block';
+    setTimeout(()=> $('saved').style.display='none', 1500);
+  }
+
+  async function githubGetSha(owner, repo, path, branch, token) {
+    const url = `https://api.github.com/repos/${owner}/${repo}/contents/${encodeURIComponent(path)}?ref=${encodeURIComponent(branch)}`;
+    const r = await fetch(url, {
+      headers: {
+        'Accept': 'application/vnd.github+json',
+        'Authorization': `Bearer ${token}`
+      }
+    });
+    if (r.status === 200) {
+      const j = await r.json();
+      return j.sha; // existing file sha
+    }
+    if (r.status === 404) return null;
+    const txt = await r.text();
+    throw new Error(`GitHub GET failed (${r.status}): ${txt}`);
+  }
+
+  async function githubPutFile(owner, repo, path, branch, token, base64Content, prevSha) {
+    const url = `https://api.github.com/repos/${owner}/${repo}/contents/${encodeURIComponent(path)}`;
+    const body = {
+      message: `chore: update ${path}`,
+      content: base64Content,
+      branch: branch,
+    };
+    if (prevSha) body.sha = prevSha;
+    const r = await fetch(url, {
+      method: 'PUT',
+      headers: {
+        'Accept': 'application/vnd.github+json',
+        'Authorization': `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(body)
+    });
+    const j = await r.json();
+    if (!r.ok) throw new Error(`GitHub PUT failed (${r.status}): ${j.message || JSON.stringify(j)}`);
+    return j;
+  }
+
+  function setMsg(text, cls='') {
+    msgEl.className = 'hint ' + cls;
+    msgEl.textContent = text;
+  }
+  function log(s) {
+    logEl.style.display='block';
+    logEl.textContent += s + '\n';
+    logEl.scrollTop = logEl.scrollHeight;
+  }
+
+  // UI bindings
+  loadLocal();
+  $('save').onclick = saveLocal;
+
+  function updateTargetText(){
+    const floor = floorEl.value;
+    const sys = systemEl.value;
+    const name = CANONICAL_NAMES[sys];
+    targetPathEl.textContent = name ? `Target path: plans/${floor}/${name}` : '';
+  }
+  floorEl.onchange = updateTargetText;
+  systemEl.onchange = updateTargetText;
+  updateTargetText();
+
+  $('upload').onclick = async () => {
+    const owner = ownerEl.value.trim();
+    const repo = repoEl.value.trim();
+    const branch = branchEl.value.trim() || 'main';
+    const token = tokenEl.value.trim();
+    const floor = floorEl.value;
+    const sys = systemEl.value;
+    const file = fileEl.files[0];
+
+    if (!owner || !repo || !token) { setMsg('Please fill owner/repo/token then Save.', 'err'); return; }
+    if (!file) { setMsg('Please choose a PDF file.', 'err'); return; }
+
+    const canonical = CANONICAL_NAMES[sys];
+    const path = `plans/${floor}/${canonical}`;
+
+    setMsg('Reading file…');
+    logEl.textContent = '';
+    try {
+      const buf = await file.arrayBuffer();
+      const b64 = b64FromArrayBuffer(buf);
+
+      setMsg('Checking existing file on GitHub…');
+      const prevSha = await githubGetSha(owner, repo, path, branch, token);
+      log(`Existing SHA: ${prevSha || '(new file)'}`);
+
+      setMsg('Uploading to GitHub… this will trigger Netlify deploy.');
+      $('upload').disabled = true;
+
+      const res = await githubPutFile(owner, repo, path, branch, token, b64, prevSha);
+      log(`Committed: ${res.commit && res.commit.sha ? res.commit.sha : '(ok)'}`);
+
+      setMsg('Done. Netlify will redeploy automatically within ~30–60s.', 'ok');
+
+      // Useful quick links
+      const siteBase = location.origin.replace(/\/admin.*/,''); // rough
+      log(`View plan (cache-bust): ${siteBase}/?floor=${floor}&sys=${sys}&v=${Date.now()}`);
+      if (res.commit && res.commit.html_url) {
+        log(`Commit: ${res.commit.html_url}`);
+      }
+
+    } catch (e) {
+      console.error(e);
+      setMsg('Upload failed: ' + e.message, 'err');
+      log(String(e.stack || e));
+    } finally {
+      $('upload').disabled = false;
+    }
+  };
+</script>
+</body>
+</html>

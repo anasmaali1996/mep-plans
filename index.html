@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>PDF Plan (Mobile HUD + FAB)</title>
+  <style>
+    :root{
+      --line:#d9c8f0; --brand:#6a52c0; --page:#F7EEF9; --hud-bg:rgba(255,255,255,.9);
+      --hud-btn:34px; --hud-slider:140px; --fab:58px;
+    }
+    html,body{
+      margin:0;padding:0;height:100%;width:100%;overflow:hidden;background:var(--page);
+      font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif
+    }
+
+    #container{position:relative;width:100vw;height:100svh;background:var(--page);touch-action:none;overflow:hidden}
+    @supports (height: 100dvh){ #container{height:100dvh} }
+
+    #docSpace{position:absolute;left:0;top:0;width:0;height:0;transform-origin:0 0;cursor:grab;will-change:transform}
+    #raster{display:block;width:100%;height:100%;user-select:none;-webkit-user-drag:none;image-rendering:auto}
+
+    /* Thin top progress bar */
+    #topProgress{position:fixed;left:0;top:0;width:100%;height:3px;z-index:1000;pointer-events:none}
+    #topProgress.hidden{display:none}
+    #topBarFill{height:100%;width:0;background:#1e88e5;transition:width .18s ease}
+    #topProgress.indeterminate #topBarFill{position:absolute;left:-30%;width:30%;animation:indet 1.2s ease-in-out infinite}
+    @keyframes indet{0%{left:-30%;width:30%}50%{left:35%;width:30%}100%{left:100%;width:40%}}
+
+    /* Small top HUD */
+    #hud{
+      position:fixed;left:50%;top:calc(6px + env(safe-area-inset-top));transform:translateX(-50%);
+      display:flex;align-items:center;gap:6px;background:var(--hud-bg);backdrop-filter:blur(6px);
+      border:1px solid var(--line);border-radius:999px;padding:6px 10px;z-index:15;
+      transition:opacity .2s, transform .2s
+    }
+    #hud button{
+      width:var(--hud-btn);height:var(--hud-btn);border-radius:999px;border:1px solid var(--line);
+      background:#fff;cursor:pointer;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:16px
+    }
+    #hud button:active{transform:translateY(1px)}
+    #zoomRange{width:var(--hud-slider);height:24px}
+    #zoomChip{font-size:12px;color:#444;padding:4px 8px;border:1px solid var(--line);border-radius:999px;background:#fff}
+
+    /* Auto-hide class (shared by HUD + current chip) */
+    .hud-hidden{opacity:0;pointer-events:none;transform:translateX(-50%) translateY(-6px)}
+    #currentChip.hud-hidden{transform:translateY(-6px)} /* separate transform baseline for the chip */
+
+    @media (max-width: 480px){
+      :root{ --hud-btn:30px; --hud-slider:120px; --fab:54px; }
+      #zoomChip{font-size:11px}
+    }
+
+    /* Selection chip (Floor • Plan) */
+    #currentChip{
+      position:fixed;left:calc(8px + env(safe-area-inset-left));
+      top:calc(46px + env(safe-area-inset-top));z-index:14;max-width:70vw;
+      padding:6px 10px;border-radius:999px;border:1px solid var(--line);background:#fff;
+      font-size:12px;color:#444;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+      transition:opacity .2s, transform .2s
+    }
+
+    /* FAB for picker */
+    #fabPicker{
+      position:fixed;right:calc(16px + env(safe-area-inset-right));
+      bottom:calc(22px + env(safe-area-inset-bottom));width:var(--fab);height:var(--fab);border-radius:50%;
+      background:var(--brand);color:#fff;border:none;box-shadow:0 8px 20px rgba(0,0,0,.18);z-index:20;font-weight:600;cursor:pointer
+    }
+    #fabPicker:active{transform:translateY(1px)}
+
+    /* Bottom sheet */
+    #sheetMask{position:fixed;inset:0;background:rgba(0,0,0,.18);z-index:999;display:none}
+    #pickerDialog{
+      position:fixed;left:50%;bottom:0;transform:translateX(-50%);
+      width:min(520px, calc(100% - 24px));background:#fff;border-top-left-radius:16px;border-top-right-radius:16px;
+      box-shadow:0 -10px 24px rgba(0,0,0,.2);padding:16px;z-index:1000;display:none
+    }
+    #pickerDialog h3{margin:0 0 10px;font-size:16px;color:#333}
+    .row{display:flex;gap:8px;align-items:center;margin:8px 0;flex-wrap:wrap}
+    select{flex:1;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:#fff}
+    #pickerActions{display:flex;gap:8px;justify-content:flex-end;margin-top:10px}
+    #applyBtn{padding:8px 14px;border-radius:10px;border:1px solid var(--brand);background:var(--brand);color:#fff;cursor:pointer}
+    #cancelBtn{padding:8px 14px;border-radius:10px;border:1px solid var(--line);background:#fff;cursor:pointer}
+
+    #hint{position:fixed;left:calc(8px + env(safe-area-inset-left));bottom:calc(8px + env(safe-area-inset-bottom));z-index:31;font-size:12px;color:#666}
+    #err{position:fixed;left:calc(8px + env(safe-area-inset-left));bottom:calc(28px + env(safe-area-inset-bottom));z-index:31;color:#b00020;font-size:12px}
+  </style>
+</head>
+<body>
+  <!-- top progress -->
+  <div id="topProgress" class="hidden"><div id="topBarFill"></div></div>
+
+  <!-- HUD -->
+  <div id="hud" role="toolbar" aria-label="Tools">
+    <button id="zoomOut" aria-label="Zoom out">−</button>
+    <input id="zoomRange" type="range" min="0.2" max="12" step="0.05"/>
+    <button id="zoomIn" aria-label="Zoom in">+</button>
+    <button id="fitBtn" aria-label="Fit">↔︎</button>
+    <span id="zoomChip">100%</span>
+  </div>
+
+  <!-- selection chip (auto-hides with HUD) -->
+  <div id="currentChip"></div>
+
+  <!-- canvas container -->
+  <div id="container">
+    <div id="docSpace"><img id="raster" decoding="async" alt="plan"/></div>
+  </div>
+
+  <!-- picker -->
+  <button id="fabPicker" title="Pick">Pick</button>
+  <div id="sheetMask"></div>
+  <div id="pickerDialog" role="dialog" aria-modal="true" aria-labelledby="pickerTitle">
+    <h3 id="pickerTitle">Choose floor & plan</h3>
+    <div class="row">
+      <label for="floorSel">Floor:</label>
+      <select id="floorSel"></select>
+    </div>
+    <div class="row">
+      <label for="systemSel">Plan:</label>
+      <select id="systemSel"></select>
+    </div>
+    <div id="pickerActions">
+      <button id="cancelBtn">Cancel</button>
+      <button id="applyBtn">Show</button>
+    </div>
+  </div>
+
+  <div id="err"></div><div id="hint"></div>
+
+  <script src="https://unpkg.com/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
+  <script>pdfjsLib.GlobalWorkerOptions.workerSrc='https://unpkg.com/pdfjs-dist@3.11.174/build/pdf.worker.min.js';</script>
+
+  <script>
+    /* -------- plans map (as provided) -------- */
+    const PLANS = {
+      B1: {
+        LPS: '/plans/B1/lps.pdf',
+        Earthing: '/plans/B1/earthing.pdf',
+        Lighting: '/plans/B1/lighting.pdf',
+        FireAlarm: '/plans/B1/fire_alarm.pdf',
+      }
+    };
+
+    /* -------- config -------- */
+    const q=new URLSearchParams(location.search);
+    const MAX_SIDE=16384, MAX_AREA=268_000_000;
+    const DPR=Math.max(1,window.devicePixelRatio||1);
+    const HARD_MAX_W=Math.min(parseInt(q.get('maxw')||'',10)||20000,MAX_SIDE);
+    const OVERSAMPLE=2.0, INSTANT_UPGRADE_SCALE=2.0, INSTANT_UPGRADE_RATIO=1.20;
+
+    /* -------- DOM -------- */
+    const container=document.getElementById('container');
+    const docSpace=document.getElementById('docSpace');
+    const img=document.getElementById('raster');
+
+    const hud=document.getElementById('hud');
+    const zoomInBtn=document.getElementById('zoomIn');
+    const zoomOutBtn=document.getElementById('zoomOut');
+    const fitBtn=document.getElementById('fitBtn');
+    const zoomRange=document.getElementById('zoomRange');
+    const zoomChip=document.getElementById('zoomChip');
+
+    const fabPicker=document.getElementById('fabPicker');
+    const sheetMask=document.getElementById('sheetMask');
+    const pickerDialog=document.getElementById('pickerDialog');
+    const floorSel=document.getElementById('floorSel');
+    const systemSel=document.getElementById('systemSel');
+    const applyBtn=document.getElementById('applyBtn');
+    const cancelBtn=document.getElementById('cancelBtn');
+
+    const currentChip=document.getElementById('currentChip');
+    const topProgress=document.getElementById('topProgress');
+    const topBarFill=document.getElementById('topBarFill');
+    const errBox=document.getElementById('err');
+    const hint=document.getElementById('hint');
+
+    /* -------- state -------- */
+    let pageW=0,pageH=0,scale=1,offX=0,offY=0;
+    let isPanning=false,startX=0,startY=0,pinch=false,pinchStartDist=0,pinchStartScale=1,pinchCx=0,pinchCy=0,lastTap=0;
+    let previewURL=null,currentURL=null,upgradeTimer=null,renderTask=null,pdfPageRef=null,upgrading=false;
+
+    let selectedFloor='B1',selectedSystem='LPS';
+    let pdfUrl=q.get('file')||'';
+
+    /* -------- progress -------- */
+    function progressIndet(){topProgress.classList.remove('hidden');topProgress.classList.add('indeterminate');topBarFill.style.width='0'}
+    function progressPct(p){topProgress.classList.remove('hidden');topProgress.classList.remove('indeterminate');topBarFill.style.width=Math.max(0,Math.min(100,p))+'%'}
+    function progressHide(){topProgress.classList.add('hidden');topBarFill.style.width='0'}
+
+    /* -------- helpers -------- */
+    const setError=(m)=>{console.error(m);errBox.textContent=String(m)};
+    const setHint =(m)=>{hint.textContent=m||''};
+    function supportsWebP(){try{const c=document.createElement('canvas');return c.toDataURL('image/webp').indexOf('data:image/webp')===0}catch(_){return false}}
+    const MIME=supportsWebP()?'image/webp':'image/png';
+
+    function updateCurrentChip(){ currentChip.textContent=`Floor: ${selectedFloor} • Plan: ${selectedSystem}`; }
+
+    function applyTransform(){
+      docSpace.style.transform=`translate(${offX}px,${offY}px) scale(${scale})`;
+      zoomRange.value=Math.max(0.2,Math.min(12,scale)).toFixed(2);
+      zoomChip.textContent=Math.round(scale*100)+'%';
+    }
+    function clampOffsets(anchorTop=false){
+      const cw=container.clientWidth,ch=container.clientHeight;
+      const dw=pageW*scale,dh=pageH*scale;
+      if(dw<=cw) offX=(cw-dw)/2; else offX=Math.min(0,Math.max(cw-dw,offX));
+      if(dh<=ch){ offY=anchorTop?0:(ch-dh)/2; } else { offY=Math.min(0,Math.max(ch-dh,offY)); }
+    }
+    function zoomTo(newScale,cx,cy){
+      newScale=Math.min(12,Math.max(0.2,newScale));
+      const docX=(cx-offX)/scale,docY=(cy-offY)/scale;
+      scale=newScale;offX=cx-docX*scale;offY=cy-docY*scale;
+      clampOffsets();applyTransform();scheduleUpgradeIfNeeded();
+    }
+    function fitWidth(){ scale=container.clientWidth/pageW; offX=0; offY=0; clampOffsets(true); applyTransform(); scheduleUpgradeIfNeeded(true); }
+    function fitPage(){ scale=Math.min(container.clientWidth/pageW,container.clientHeight/pageH); offX=0; offY=0; clampOffsets(); applyTransform(); scheduleUpgradeIfNeeded(true); }
+    function fitForOrientation(){ (window.innerWidth>window.innerHeight)?fitPage():fitWidth(); }
+    function getViewCenterDoc(){const cw=container.clientWidth,ch=container.clientHeight;return{x:(cw/2-offX)/scale,y:(ch/2-offY)/scale}}
+    function restoreCenterDoc(pt){const cw=container.clientWidth,ch=container.clientHeight;offX=cw/2-pt.x*scale;offY=ch/2-pt.y*scale;clampOffsets();applyTransform()}
+
+    function desiredPixelWidth(){const base=Math.round(pageW*scale*DPR);return Math.min(HARD_MAX_W,Math.round(base*OVERSAMPLE))}
+    function scheduleUpgradeIfNeeded(force=false){
+      if(!img.naturalWidth||upgrading) return;
+      const need=desiredPixelWidth(),cur=img.naturalWidth;
+      if(!force&&need<=cur*1.05) return;
+      const target=Math.min(HARD_MAX_W,need);
+      const instant=force||scale>=INSTANT_UPGRADE_SCALE||need>cur*INSTANT_UPGRADE_RATIO;
+      if(upgradeTimer) clearTimeout(upgradeTimer);
+      instant?upgradeResolution(target):upgradeTimer=setTimeout(()=>upgradeResolution(target),100);
+    }
+    async function canvasToBlobURL(c){
+      try{if(c.convertToBlob){const b=await c.convertToBlob({type:MIME,quality:.95});if(b)return URL.createObjectURL(b)}}catch(_){}
+      const blob=await new Promise(res=>{if(c.toBlob){try{c.toBlob(b=>res(b||null),MIME,.95)}catch(_){res(null)}}else res(null)});
+      if(blob){try{return URL.createObjectURL(blob)}catch(_){}} return c.toDataURL(MIME,.95);
+    }
+    async function upgradeResolution(targetW){
+      if(!pdfPageRef||upgrading) return; upgrading=true;
+      if(renderTask&&renderTask.cancel){try{renderTask.cancel()}catch(_){}} renderTask=null;
+      progressIndet(); setHint('Improving clarity...');
+      const center=getViewCenterDoc();
+      const safeSideScale=Math.min(MAX_SIDE/pageW,MAX_SIDE/pageH);
+      const safeAreaScale=Math.sqrt(MAX_AREA/(pageW*pageH));
+      const safeScale=Math.min(targetW/pageW,safeSideScale,safeAreaScale);
+      const vp=pdfPageRef.getViewport({scale:safeScale});
+      const c=document.createElement('canvas'); c.width=Math.min(MAX_SIDE,Math.ceil(vp.width)); c.height=Math.min(MAX_SIDE,Math.ceil(vp.height));
+      try{renderTask=pdfPageRef.render({canvasContext:c.getContext('2d',{alpha:false}),viewport:vp});await renderTask.promise}
+      catch(_){setHint('');progressHide();upgrading=false;return} finally{renderTask=null}
+      try{
+        const url=await canvasToBlobURL(c); const old=currentURL||previewURL;
+        img.src=url; img.onload=()=>{ if(old&&old.startsWith('blob:')){try{URL.revokeObjectURL(old)}catch(_){}} currentURL=url; restoreCenterDoc(center); setHint(''); progressHide(); }
+      }catch(e){setError(e.message||e);progressHide()} finally{upgrading=false}
+    }
+
+    /* -------- first render -------- */
+    async function renderOnce(){
+      if(!pdfUrl){setError('No PDF URL');return}
+      try{
+        progressIndet();
+        const loadingTask=pdfjsLib.getDocument(pdfUrl);
+        loadingTask.onProgress=(p)=>{ if(p&&p.total){progressPct(Math.min(95,Math.max(5,(p.loaded/p.total)*80+10)))}else{progressIndet()} };
+        const pdf=await loadingTask.promise; progressPct(96);
+        pdfPageRef=await pdf.getPage(1);
+        const vp1=pdfPageRef.getViewport({scale:1}); pageW=vp1.width; pageH=vp1.height;
+        docSpace.style.width=pageW+'px'; docSpace.style.height=pageH+'px';
+        // quick preview
+        const prevW=Math.min(1024,Math.round(container.clientWidth*DPR));
+        const prevVp=pdfPageRef.getViewport({scale:Math.max(.5,prevW/pageW)});
+        const pc=document.createElement('canvas'); pc.width=Math.ceil(prevVp.width); pc.height=Math.ceil(prevVp.height);
+        await pdfPageRef.render({canvasContext:pc.getContext('2d',{alpha:false}),viewport:prevVp}).promise;
+        await new Promise(res=>{
+          if(pc.toBlob){pc.toBlob(b=>{previewURL=b?URL.createObjectURL(b):pc.toDataURL('image/png',.9); img.src=previewURL; img.onload=res},'image/png',.9)}
+          else{previewURL=pc.toDataURL('image/png',.9); img.src=previewURL; img.onload=res}
+        });
+        progressPct(100); setTimeout(progressHide,160);
+        fitForOrientation(); scheduleUpgradeIfNeeded(true);
+      }catch(e){setError('Failed to load/render PDF: '+(e&&e.message?e.message:e));progressHide()}
+    }
+    function resetAndRender(u){
+      if(u) pdfUrl=u;
+      if(currentURL&&currentURL.startsWith('blob:')){try{URL.revokeObjectURL(currentURL)}catch(_){}} 
+      if(previewURL&&previewURL.startsWith('blob:')){try{URL.revokeObjectURL(previewURL)}catch(_){}} 
+      currentURL=previewURL=null; pdfPageRef=null; img.removeAttribute('src'); renderOnce();
+    }
+
+    /* -------- dynamic picker -------- */
+    function populateFloors(){
+      floorSel.innerHTML='';
+      Object.keys(PLANS).forEach(f=>{
+        const opt=document.createElement('option'); opt.value=f; opt.textContent=f; floorSel.appendChild(opt);
+      });
+    }
+    function populateSystemsForFloor(f){
+      systemSel.innerHTML='';
+      const sys=PLANS[f] ? Object.keys(PLANS[f]) : [];
+      sys.forEach(s=>{ const o=document.createElement('option'); o.value=s; o.textContent=s; systemSel.appendChild(o); });
+    }
+    function openPicker(){
+      sheetMask.style.display='block'; pickerDialog.style.display='block';
+      populateFloors(); floorSel.value=selectedFloor; populateSystemsForFloor(selectedFloor); systemSel.value=selectedSystem;
+    }
+    function closePicker(){pickerDialog.style.display='none';sheetMask.style.display='none'}
+    function saveAndLoad(){
+      selectedFloor=floorSel.value; selectedSystem=systemSel.value;
+      localStorage.setItem('planSel',JSON.stringify({floor:selectedFloor,system:selectedSystem}));
+      updateCurrentChip();
+      const url=(PLANS[selectedFloor]&&PLANS[selectedFloor][selectedSystem])||'';
+      if(url) resetAndRender(url); else setError('No file for this selection');
+    }
+    fabPicker.addEventListener('click',openPicker); sheetMask.addEventListener('click',closePicker);
+    cancelBtn.addEventListener('click',closePicker); applyBtn.addEventListener('click',()=>{closePicker();saveAndLoad()});
+    floorSel.addEventListener('change',()=>{ populateSystemsForFloor(floorSel.value); });
+
+    /* -------- input -------- */
+    docSpace.addEventListener('mousedown',e=>{isPanning=true;startX=e.clientX-offX;startY=e.clientY-offY;docSpace.style.cursor='grabbing'});
+    window.addEventListener('mouseup',()=>{isPanning=false;docSpace.style.cursor='grab'});
+    window.addEventListener('mousemove',e=>{if(!isPanning)return;offX=e.clientX-startX;offY=e.clientY-startY;clampOffsets();applyTransform()});
+    container.addEventListener('wheel',e=>{e.preventDefault();const r=container.getBoundingClientRect();zoomTo(scale*(e.deltaY<0?1.1:0.9),e.clientX-r.left,e.clientY-r.top)},{passive:false});
+    container.addEventListener('touchstart',e=>{
+      if(e.touches.length===1){const now=Date.now();if(now-lastTap<300){const r=container.getBoundingClientRect();const t=e.touches[0];zoomTo(scale*1.5,t.clientX-r.left,t.clientY-r.top)}
+        lastTap=now;isPanning=true;const t=e.touches[0];startX=t.clientX-offX;startY=t.clientY-offY}
+      else if(e.touches.length===2){isPanning=false;pinch=true;const[a,b]=e.touches;pinchStartDist=Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY);pinchStartScale=scale;
+        const r=container.getBoundingClientRect();pinchCx=((a.clientX+b.clientX)/2)-r.left;pinchCy=((a.clientY+b.clientY)/2)-r.top}}, {passive:true});
+    container.addEventListener('touchmove',e=>{
+      if(pinch&&e.touches.length===2){e.preventDefault();const[a,b]=e.touches;const d=Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY);zoomTo(pinchStartScale*(d/pinchStartDist),pinchCx,pinchCy)}
+      else if(isPanning&&e.touches.length===1){e.preventDefault();const t=e.touches[0];offX=t.clientX-startX;offY=t.clientY-startY;clampOffsets();applyTransform()}},{passive:false});
+    container.addEventListener('touchend',e=>{
+      if(pinch && (!e.touches || e.touches.length<2)) pinch=false;
+      if(isPanning && (!e.touches || e.touches.length===0)) isPanning=false;
+      scheduleUpgradeIfNeeded();
+    });
+
+    zoomInBtn.addEventListener('click',()=>zoomTo(scale*1.1,container.clientWidth/2,container.clientHeight/2));
+    zoomOutBtn.addEventListener('click',()=>zoomTo(scale*0.9,container.clientWidth/2,container.clientHeight/2));
+    zoomRange.addEventListener('input',()=>zoomTo(parseFloat(zoomRange.value||scale),container.clientWidth/2,container.clientHeight/2));
+    fitBtn.addEventListener('click',fitForOrientation);
+
+    /* -------- HUD & chip auto-show/hide together -------- */
+    let hudTimer=null;
+    function setHudHidden(hidden){
+      hud.classList.toggle('hud-hidden', hidden);
+      currentChip.classList.toggle('hud-hidden', hidden);
+    }
+    function showHUD(temp=true){
+      setHudHidden(false);
+      if(hudTimer) clearTimeout(hudTimer);
+      if(temp) hudTimer=setTimeout(()=>setHudHidden(true),1800);
+    }
+    // show HUD on interactions
+    ['pointerdown','wheel','touchstart','mousemove','keydown'].forEach(evt=>{
+      window.addEventListener(evt,()=>showHUD(true),{passive:true});
+    });
+
+    /* -------- start -------- */
+    (function start(){
+      try{
+        const saved=JSON.parse(localStorage.getItem('planSel')||'{}');
+        if(saved.floor && PLANS[saved.floor]) selectedFloor=saved.floor;
+        if(saved.system && PLANS[selectedFloor] && PLANS[selectedFloor][saved.system]) selectedSystem=saved.system;
+      }catch(_){}
+      const qFloor=q.get('floor'), qSys=q.get('sys');
+      if(qFloor && PLANS[qFloor]) selectedFloor=qFloor;
+      if(qSys && PLANS[selectedFloor] && PLANS[selectedFloor][qSys]) selectedSystem=qSys;
+      updateCurrentChip();
+
+      if(!pdfUrl){
+        const url=(PLANS[selectedFloor]&&PLANS[selectedFloor][selectedSystem])||'';
+        if(url) pdfUrl=url; else setError('No default file');
+      }
+
+      function onOrient(){const c=getViewCenterDoc();fitForOrientation();restoreCenterDoc(c);scheduleUpgradeIfNeeded(true)}
+      window.addEventListener('resize',()=>setTimeout(onOrient,100));
+      window.addEventListener('orientationchange',()=>setTimeout(onOrient,120));
+
+      populateFloors(); populateSystemsForFloor(selectedFloor);
+
+      // start hidden, then show briefly
+      setHudHidden(true);
+      renderOnce();
+      setTimeout(()=>showHUD(true), 900);
+    })();
+  </script>
+</body>
+</html>
